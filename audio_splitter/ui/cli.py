@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 # Imports relativos limpios
-from ..core.splitter import split_audio, convert_to_ms
+from ..core.splitter import split_audio, parse_segment
 from ..core.converter import AudioConverter
 from ..core.metadata_manager import MetadataEditor, AudioMetadata
 from ..core.spectrogram_generator import SpectrogramGenerator
@@ -114,7 +114,8 @@ def create_parser():
     split_parser.add_argument('input_file', help='Archivo de audio de entrada')
     split_parser.add_argument('--output-dir', '-o', default='data/output', help='Directorio de salida')
     split_parser.add_argument('--segments', '-s', nargs='+', 
-                             help='Segmentos en formato "inicio-fin:nombre"')
+                             help='Segmentos en formato "inicio-fin:nombre", con tiempos '
+                                  'HH:MM:SS, MM:SS o segundos (ej: "0:30-1:30:intro")')
     split_parser.add_argument('--enhanced', action='store_true',
                              help='Usar divisor mejorado con cross-fade y optimizaciones DSP')
     split_parser.add_argument('--fade-enabled', action='store_true', default=True,
@@ -250,16 +251,18 @@ def handle_split_command(args):
         segments = []
         for seg in args.segments:
             try:
-                # Formato: "inicio-fin:nombre"
-                time_range, name = seg.split(':', 1) if ':' in seg else (seg, "")
-                start_str, end_str = time_range.split('-')
-                
-                start_ms = convert_to_ms(start_str)
-                end_ms = convert_to_ms(end_str)
-                segments.append((start_ms, end_ms, name))
-            except Exception as e:
+                segments.append(parse_segment(seg))
+            except ValueError as e:
                 console.print(f"[red]Error procesando segmento '{seg}': {e}[/red]")
                 return False
+        
+        # Dos segmentos con el mismo nombre se sobrescribirían (sin distinguir
+        # mayúsculas, como los sistemas de archivos de macOS y Windows)
+        names = [(name or f"segment_{i+1}").lower() for i, (_, _, name) in enumerate(segments)]
+        duplicated = sorted({n for n in names if names.count(n) > 1})
+        if duplicated:
+            console.print(f"[red]Error: Nombres de segmento repetidos: {', '.join(duplicated)}[/red]")
+            return False
         
         # Determinar si usar el divisor mejorado
         use_enhanced = args.enhanced or args.quality_validation or args.show_metrics
@@ -272,7 +275,8 @@ def handle_split_command(args):
             # Configurar opciones de calidad
             fade_enabled = getattr(args, 'fade_enabled', True)
             dither_enabled = getattr(args, 'dither_enabled', True)
-            quality_validation = getattr(args, 'quality_validation', False)
+            # Las métricas solo existen si se validan los segmentos
+            quality_validation = args.quality_validation or args.show_metrics
             
             console.print(f"[dim]Cross-fade: {'✓' if fade_enabled else '✗'} | "
                         f"Dithering: {'✓' if dither_enabled else '✗'} | "
@@ -288,35 +292,9 @@ def handle_split_command(args):
                 quality_validation=quality_validation
             )
             
-            if result['status'] == 'success':
+            # El divisor mejorado ya muestra el resumen y las métricas por segmento
+            if result['success']:
                 console.print(f"[green]✓ División mejorada completada en '{args.output_dir}'[/green]")
-                
-                # Mostrar estadísticas de rendimiento
-                if 'performance_stats' in result:
-                    stats = result['performance_stats']
-                    console.print(f"[dim]Procesados: {stats.get('total_segments', len(segments))} segmentos | "
-                               f"Tiempo: {stats.get('total_time_ms', 0):.0f}ms | "
-                               f"Memoria: {stats.get('peak_memory_mb', 0):.1f}MB[/dim]")
-                
-                # Mostrar métricas de calidad si se solicitó
-                if args.show_metrics and 'segment_quality_metrics' in result:
-                    console.print("\n[bold cyan]📊 Métricas de Calidad por Segmento:[/bold cyan]")
-                    
-                    for i, metrics in enumerate(result['segment_quality_metrics']):
-                        segment_name = segments[i][2] if segments[i][2] else f"segmento_{i+1}"
-                        console.print(f"\n[bold white]{segment_name}:[/bold white]")
-                        
-                        if metrics.quality_level:
-                            level_emoji = {"excellent": "🏆", "good": "✅", "acceptable": "⚠️", "poor": "❌", "failed": "💥"}
-                            emoji = level_emoji.get(metrics.quality_level.value, "❓")
-                            console.print(f"[dim]  Calidad: {emoji} {metrics.quality_level.value.upper()}[/dim]")
-                        
-                        if metrics.thd_plus_n_db and metrics.snr_db:
-                            console.print(f"[dim]  THD+N: {metrics.thd_plus_n_db:.1f}dB | SNR: {metrics.snr_db:.1f}dB[/dim]")
-                        
-                        if metrics.artifacts_detected:
-                            console.print(f"[dim red]  ⚠️ Artefactos detectados[/dim red]")
-                
                 return True
             else:
                 console.print("[red]✗ Error en la división mejorada[/red]")
@@ -905,6 +883,9 @@ def main_cli(args=None):
         console.print(f"[red]Comando no reconocido: {parsed_args.command}[/red]")
         return False
 
+def main():
+    """Punto de entrada de consola: código de salida 0 si el comando tuvo éxito"""
+    sys.exit(0 if main_cli() else 1)
+
 if __name__ == "__main__":
-    success = main_cli()
-    sys.exit(0 if success else 1)
+    main()

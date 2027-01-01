@@ -3,6 +3,8 @@ librosa>=0.10.0
 soundfile>=0.12.0
 pydub>=0.25.0
 numpy>=1.21.0
+psutil>=5.9.0            # Medición de memoria en el framework de calidad
+audioop-lts>=0.2.1; python_version >= "3.13"  # pydub necesita audioop, retirado en 3.13
 
 # Nuevas bibliotecas para formatos adicionales y metadatos
 mutagen>=1.47.0          # Manejo de metadatos para MP3, FLAC, etc.
