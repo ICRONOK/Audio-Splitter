@@ -26,7 +26,7 @@ from .quality_framework import (
     high_quality_processing,
     basic_quality_check
 )
-from .splitter import AudioSplitter
+from .splitter import AudioSplitter, resolve_segment_samples, validate_segment_name
 
 console = Console()
 
@@ -95,6 +95,7 @@ class EnhancedAudioSplitter(AudioSplitter):
             
             # Process each segment with enhanced DSP
             for i, (start_ms, end_ms, name) in enumerate(segments):
+                name = name or f"segment_{i+1}"
                 console.print(f"\n[blue]📂 Processing segment {i+1}/{len(segments)}:[/blue] {name}")
                 
                 segment_result = self._process_segment_enhanced(
@@ -154,6 +155,9 @@ class EnhancedAudioSplitter(AudioSplitter):
         """Process a single segment with enhanced DSP"""
         
         try:
+            validate_segment_name(segment_name)
+            resolve_segment_samples(start_ms, end_ms, sample_rate, audio_data.shape[-1])
+
             # Convert to samples with optimal boundary detection
             start_sample = self._ms_to_sample_optimized(start_ms, sample_rate, audio_data)
             end_sample = self._ms_to_sample_optimized(end_ms, sample_rate, audio_data)

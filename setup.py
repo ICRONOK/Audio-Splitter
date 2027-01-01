@@ -57,7 +57,7 @@ setup(
     },
     entry_points={
         "console_scripts": [
-            "audio-splitter=audio_splitter.ui.cli:main_cli",
+            "audio-splitter=audio_splitter.ui.cli:main",
             "audio-splitter-gui=audio_splitter.ui.interactive:interactive_menu",
         ]
     },

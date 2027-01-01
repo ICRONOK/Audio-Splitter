@@ -9,6 +9,7 @@ import librosa
 import soundfile as sf
 import numpy as np
 import os
+import re
 import argparse
 from pathlib import Path
 from typing import List, Tuple, Union, Optional
@@ -43,6 +44,72 @@ except ImportError:
     
     OUTPUT_DIR = "output"
 
+_TIME = r"\d+(?::\d{1,2}){0,2}(?:\.\d+)?"
+_SEGMENT_RE = re.compile(rf"\s*({_TIME})\s*-\s*({_TIME})\s*(?::(.*))?")
+
+
+def validate_segment_name(name: str) -> str:
+    """Rechaza nombres que escribirían fuera del directorio de salida."""
+    if "/" in name or "\\" in name or "\0" in name:
+        raise ValueError(f"Nombre de segmento no válido (contiene separadores de ruta): {name}")
+    return name
+
+
+def resolve_segment_samples(start_ms: int, end_ms: int, sample_rate: int,
+                            total_samples: int) -> Tuple[int, int]:
+    """
+    Convierte un rango en milisegundos a muestras, validado contra la duración del audio.
+
+    Un fin posterior al final del audio se recorta; un rango vacío, invertido o que
+    empieza después del final es un error.
+    """
+    if start_ms < 0 or end_ms <= start_ms:
+        raise ValueError(f"Rango no válido: {start_ms}ms - {end_ms}ms")
+    start = int((start_ms / 1000) * sample_rate)
+    end = int((end_ms / 1000) * sample_rate)
+    if start >= total_samples:
+        duration_ms = int(total_samples / sample_rate * 1000)
+        raise ValueError(f"El segmento empieza en {start_ms}ms, pero el audio dura {duration_ms}ms")
+    if end > total_samples:
+        print(f"Aviso: el fin {end_ms}ms supera la duración del audio; se recorta al final")
+        end = total_samples
+    return start, end
+
+
+def parse_segment(spec: str) -> Tuple[int, int, str]:
+    """
+    Interpreta "inicio-fin[:nombre]" y devuelve (inicio_ms, fin_ms, nombre).
+
+    Los tiempos pueden ser HH:MM:SS, MM:SS o segundos, con decimales opcionales.
+    A diferencia de convert_to_ms, un número entero se interpreta como segundos.
+
+    Raises:
+        ValueError: Si el formato, el rango o el nombre no son válidos
+    """
+    match = _SEGMENT_RE.fullmatch(spec)
+    if not match:
+        raise ValueError('usa el formato "inicio-fin:nombre", por ejemplo "0:30-1:30:intro"')
+    start_str, end_str, name = match.groups()
+
+    # "0:30-1:30:01" puede ser el fin 1:30:01 o el nombre "01": no adivinar
+    if name is None and end_str.count(":") == 2 and start_str.count(":") < 2:
+        raise ValueError(
+            "formato ambiguo: escribe también el inicio como HH:MM:SS, "
+            "o usa un nombre que no sea solo un número"
+        )
+
+    def to_ms(value: str) -> int:
+        seconds = 0.0
+        for part in value.split(":"):
+            seconds = seconds * 60 + float(part)
+        return round(seconds * 1000)
+
+    start_ms, end_ms = to_ms(start_str), to_ms(end_str)
+    if end_ms <= start_ms:
+        raise ValueError("el fin debe ser posterior al inicio")
+    return start_ms, end_ms, validate_segment_name((name or "").strip())
+
+
 class AudioSplitter:
     """Clase principal para dividir archivos de audio en segmentos"""
     
@@ -66,7 +133,8 @@ class AudioSplitter:
         try:
             # Cargar el archivo de audio usando librosa
             print(f"Cargando archivo de audio: {input_file}")
-            y, sr = librosa.load(str(input_file), sr=None)  # sr=None conserva la frecuencia de muestreo original
+            # sr=None conserva la frecuencia de muestreo; mono=False conserva los canales
+            y, sr = librosa.load(str(input_file), sr=None, mono=False)
             
             # Crear directorio de salida si no existe
             output_path = Path(output_dir)
@@ -75,13 +143,13 @@ class AudioSplitter:
             
             # Procesar cada segmento
             for i, (start_ms, end_ms, name) in enumerate(segments):
-                # Convertir milisegundos a muestras
-                start_sample = int((start_ms / 1000) * sr)
-                end_sample = int((end_ms / 1000) * sr)
+                validate_segment_name(name)
+                start_sample, end_sample = resolve_segment_samples(
+                    start_ms, end_ms, sr, y.shape[-1])
                 
                 # Extraer el segmento
                 print(f"Cortando segmento {i+1}: {start_ms}ms - {end_ms}ms")
-                segment = y[start_sample:end_sample]
+                segment = y[..., start_sample:end_sample]
                 
                 # Definir nombre de salida
                 if name:
@@ -90,7 +158,7 @@ class AudioSplitter:
                     output_file = output_path / f"segment_{i+1}.wav"
                 
                 # Exportar el segmento usando soundfile
-                sf.write(str(output_file), segment, sr)
+                sf.write(str(output_file), segment.T, sr)  # soundfile espera (muestras, canales)
                 print(f"Segmento guardado como: {output_file}")
         
         except Exception as e:
